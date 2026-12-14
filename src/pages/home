@@ -1,0 +1,576 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  CircleDot,
+  ClipboardCheck,
+  Clock3,
+  Copy,
+  Crosshair,
+  Database,
+  FileText,
+  Filter,
+  Globe2,
+  Hash,
+  Laptop2,
+  LoaderCircle,
+  LockKeyhole,
+  Network,
+  Play,
+  RefreshCw,
+  Search,
+  Server,
+  ShieldAlert,
+  ShieldCheck,
+  Terminal,
+  Timer,
+  UserRound,
+  Workflow,
+  X,
+  Zap,
+} from "lucide-react";
+import { toast } from "sonner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/textarea";
+
+type Severity = "Critical" | "High" | "Medium" | "Low";
+type AlertStatus = "New" | "Investigating" | "Contained" | "Closed";
+type StepStatus = "pending" | "running" | "completed";
+type Verdict = "true_positive" | "false_positive" | "benign_positive";
+
+interface PlaybookStep {
+  id: number;
+  name: string;
+  action: string;
+}
+
+interface AlertRecord {
+  id: string;
+  severity: Severity;
+  title: string;
+  technique: string;
+  techniqueName: string;
+  tactic: string;
+  entity: string;
+  host: string;
+  user: string;
+  ip: string;
+  hash: string;
+  process: string;
+  timestamp: string;
+  time: string;
+  risk: number;
+  status: AlertStatus;
+  description: string;
+  telemetry: Array<{ label: string; value: string; icon: "host" | "user" | "ip" | "hash" | "process" | "time" }>;
+  playbookName: string;
+  playbookSteps: PlaybookStep[];
+}
+
+interface ExecutionState {
+  stepStatuses: StepStatus[];
+  logs: string[];
+  startedAt?: number;
+}
+
+const INITIAL_ALERTS: AlertRecord[] = [
+  {
+    id: "ALT-2026-9041",
+    severity: "Critical",
+    title: "Encoded PowerShell Execution",
+    technique: "T1059.001",
+    techniqueName: "PowerShell Command and Scripting Interpreter",
+    tactic: "Execution / Defense Evasion",
+    entity: "FIN-WS-04",
+    host: "FIN-WS-04 (Finance Subnet)",
+    user: "s.miller@corp.local",
+    ip: "192.168.40.104",
+    hash: "a8f5b4912e734c38d9f1092a188f6c3d9a10bf22",
+    process: "powershell.exe -NoP -NonI -W Hidden -enc SQBYAE0...",
+    timestamp: "2026-12-14 08:42:11 UTC",
+    time: "4 mins ago",
+    risk: 92,
+    status: "New",
+    description: "Suspicious base64 encoded PowerShell script spawned from Microsoft Word with an outbound connection attempt.",
+    telemetry: [
+      { label: "Host", value: "FIN-WS-04 (Finance Subnet)", icon: "host" },
+      { label: "User", value: "s.miller@corp.local", icon: "user" },
+      { label: "Source IP", value: "192.168.40.104", icon: "ip" },
+      { label: "File Hash", value: "a8f5b4912e734c38d9f1092a188f6c3d9a10bf22", icon: "hash" },
+      { label: "Process Tree", value: "winword.exe → powershell.exe", icon: "process" },
+      { label: "Observed", value: "14 Dec 2026 · 08:42:11 UTC", icon: "time" },
+    ],
+    playbookName: "Contain-Host-PowerShell-Ransomware",
+    playbookSteps: [
+      { id: 1, name: "Enrich Threat Intel", action: "Query reputation feeds for IP and hash" },
+      { id: 2, name: "Isolate Host Endpoint", action: "Dispatch EDR network quarantine to FIN-WS-04" },
+      { id: 3, name: "Block C2 Network Traffic", action: "Push perimeter firewall block rule" },
+      { id: 4, name: "Create Jira SecOps Incident", action: "Generate P1 ticket and notify on-call" },
+    ],
+  },
+  {
+    id: "ALT-2026-9042",
+    severity: "High",
+    title: "Impossible Travel Sign-In",
+    technique: "T1078",
+    techniqueName: "Valid Accounts: Cloud / Identity",
+    tactic: "Initial Access / Defense Evasion",
+    entity: "Entra ID / Okta Session",
+    host: "Cloud Identity Provider",
+    user: "r.sharma@corp.local",
+    ip: "103.21.244.0 → 194.26.29.112",
+    hash: "N/A (SaaS Telemetry)",
+    process: "HeadlessChrome/131.0 · OAuth2 Refresh Grant",
+    timestamp: "2026-12-14 08:34:02 UTC",
+    time: "12 mins ago",
+    risk: 81,
+    status: "New",
+    description: "Sign-in from Mumbai followed 14 minutes later by an interactive session from Sofia, Bulgaria.",
+    telemetry: [
+      { label: "Host", value: "Cloud Identity Provider", icon: "host" },
+      { label: "User", value: "r.sharma@corp.local", icon: "user" },
+      { label: "Source IP", value: "103.21.244.0 → 194.26.29.112", icon: "ip" },
+      { label: "File Hash", value: "N/A (SaaS Telemetry)", icon: "hash" },
+      { label: "Process Tree", value: "HeadlessChrome → OAuth2 Grant", icon: "process" },
+      { label: "Observed", value: "14 Dec 2026 · 08:34:02 UTC", icon: "time" },
+    ],
+    playbookName: "Identity-Revoke-Session-Lock",
+    playbookSteps: [
+      { id: 1, name: "Enrich Identity Intel", action: "Lookup IP geo velocity and ASN history" },
+      { id: 2, name: "Revoke Active Sessions", action: "Terminate active OAuth tokens and cookies" },
+      { id: 3, name: "Force MFA Password Reset", action: "Enforce re-enrollment and temporary lock" },
+      { id: 4, name: "Create IAM SecOps Ticket", action: "Log audit trail and inform manager" },
+    ],
+  },
+  {
+    id: "ALT-2026-9043",
+    severity: "High",
+    title: "Outbound Traffic to C2 IP",
+    technique: "T1071.001",
+    techniqueName: "Application Layer Protocol: Web Protocols",
+    tactic: "Command and Control",
+    entity: "DEV-SRV-09",
+    host: "DEV-SRV-09 (Kubernetes Worker Node)",
+    user: "svc-docker@corp.local",
+    ip: "10.0.12.89",
+    hash: "7e3b9f12bc09a4d8c22119ef01a75043d83b191c",
+    process: "kworker_sys (masqueraded ELF beacon)",
+    timestamp: "2026-12-14 08:19:45 UTC",
+    time: "27 mins ago",
+    risk: 85,
+    status: "New",
+    description: "Periodic HTTP/2 beaconing detected to a known Cobalt Strike teamserver with 12% jitter.",
+    telemetry: [
+      { label: "Host", value: "DEV-SRV-09 (K8s Worker Node)", icon: "host" },
+      { label: "User", value: "svc-docker@corp.local", icon: "user" },
+      { label: "Source IP", value: "10.0.12.89", icon: "ip" },
+      { label: "File Hash", value: "7e3b9f12bc09a4d8c22119ef01a75043d83b191c", icon: "hash" },
+      { label: "Process Tree", value: "containerd-shim → kworker_sys", icon: "process" },
+      { label: "Observed", value: "14 Dec 2026 · 08:19:45 UTC", icon: "time" },
+    ],
+    playbookName: "Contain-C2-Egress-Isolate",
+    playbookSteps: [
+      { id: 1, name: "Enrich C2 Threat Feed", action: "Verify IOC across threat intelligence feeds" },
+      { id: 2, name: "Isolate Container Pod", action: "Apply deny-all egress network policy" },
+      { id: 3, name: "Block C2 IP at Border", action: "Push edge firewall rule to all gateways" },
+      { id: 4, name: "Create Forensic Task", action: "Export pod memory for live reverse engineering" },
+    ],
+  },
+  {
+    id: "ALT-2026-9044",
+    severity: "Medium",
+    title: "Failed RDP Logins + Success",
+    technique: "T1110",
+    techniqueName: "Brute Force: Password Guessing",
+    tactic: "Credential Access / Lateral Movement",
+    entity: "SRV-APP-02",
+    host: "SRV-APP-02 (Internal ERP Server)",
+    user: "administrator / local_admin",
+    ip: "192.168.10.45",
+    hash: "N/A (Windows Event Log)",
+    process: "mstsc.exe → lsass.exe",
+    timestamp: "2026-12-14 08:05:18 UTC",
+    time: "41 mins ago",
+    risk: 64,
+    status: "New",
+    description: "47 failed logons in 60 seconds followed immediately by a successful RemoteInteractive session.",
+    telemetry: [
+      { label: "Host", value: "SRV-APP-02 (Internal ERP)", icon: "host" },
+      { label: "User", value: "administrator / local_admin", icon: "user" },
+      { label: "Source IP", value: "192.168.10.45", icon: "ip" },
+      { label: "File Hash", value: "N/A (Windows Event Log)", icon: "hash" },
+      { label: "Process Tree", value: "mstsc.exe → lsass.exe", icon: "process" },
+      { label: "Observed", value: "14 Dec 2026 · 08:05:18 UTC", icon: "time" },
+    ],
+    playbookName: "Mitigate-RDP-Bruteforce",
+    playbookSteps: [
+      { id: 1, name: "Enrich Internal Asset", action: "Cross-reference origin host and AD owner" },
+      { id: 2, name: "Kill Interactive Session", action: "Terminate session ID 3 on the host" },
+      { id: 3, name: "Enforce Host RDP Firewall", action: "Restrict port 3389 to bastion subnet" },
+      { id: 4, name: "Open Incident Ticket", action: "File SEC-9044 and trigger privilege audit" },
+    ],
+  },
+  {
+    id: "ALT-2026-9045",
+    severity: "Low",
+    title: "Unusual Scheduled Task",
+    technique: "T1053.005",
+    techniqueName: "Scheduled Task/Job: Scheduled Task",
+    tactic: "Persistence / Privilege Escalation",
+    entity: "HR-LAP-11",
+    host: "HR-LAP-11 (Human Resources Laptop)",
+    user: "j.doe@corp.local",
+    ip: "192.168.30.77",
+    hash: "c2049e7b8f9901ad44ef9182301cb4d1",
+    process: "schtasks.exe /create /tn SystemHealthUpdate",
+    timestamp: "2026-12-14 07:46:30 UTC",
+    time: "1 hour ago",
+    risk: 38,
+    status: "New",
+    description: "A SYSTEM scheduled task points to a non-standard AppData temp folder and runs at user logon.",
+    telemetry: [
+      { label: "Host", value: "HR-LAP-11 (HR Laptop)", icon: "host" },
+      { label: "User", value: "j.doe@corp.local", icon: "user" },
+      { label: "Source IP", value: "192.168.30.77", icon: "ip" },
+      { label: "File Hash", value: "c2049e7b8f9901ad44ef9182301cb4d1", icon: "hash" },
+      { label: "Process Tree", value: "explorer.exe → schtasks.exe", icon: "process" },
+      { label: "Observed", value: "14 Dec 2026 · 07:46:30 UTC", icon: "time" },
+    ],
+    playbookName: "Remediate-Suspicious-Task",
+    playbookSteps: [
+      { id: 1, name: "Enrich Task Binary", action: "Scan update.bat hash in reputation feeds" },
+      { id: 2, name: "Delete Scheduled Task", action: "Dispatch task deletion to endpoint" },
+      { id: 3, name: "Quarantine Temp Script", action: "Move script to EDR quarantine vault" },
+      { id: 4, name: "Log Compliance Event", action: "Record remediation in SOC audit trail" },
+    ],
+  },
+];
+
+const SEVERITIES: Array<Severity | "All"> = ["All", "Critical", "High", "Medium", "Low"];
+const STATUSES: Array<AlertStatus | "All"> = ["All", "New", "Investigating", "Contained", "Closed"];
+
+const severityStyles: Record<Severity, string> = {
+  Critical: "severity-critical",
+  High: "severity-high",
+  Medium: "severity-medium",
+  Low: "severity-low",
+};
+
+const statusStyles: Record<AlertStatus, string> = {
+  New: "status-new",
+  Investigating: "status-investigating",
+  Contained: "status-contained",
+  Closed: "status-closed",
+};
+
+const pad = (value: number) => String(value).padStart(2, "0");
+
+function formatDuration(seconds: number) {
+  if (seconds < 60) return `0m ${pad(seconds)}s`;
+  return `${Math.floor(seconds / 60)}m ${pad(seconds % 60)}s`;
+}
+
+function nowStamp() {
+  return new Date().toISOString().slice(11, 19);
+}
+
+function getTelemetryIcon(icon: AlertRecord["telemetry"][number]["icon"]) {
+  if (icon === "host") return Laptop2;
+  if (icon === "user") return UserRound;
+  if (icon === "ip") return Globe2;
+  if (icon === "hash") return Hash;
+  if (icon === "process") return Terminal;
+  return Clock3;
+}
+
+function MetricCard({
+  testId,
+  label,
+  value,
+  icon: Icon,
+  accent,
+  hint,
+}: {
+  testId: string;
+  label: string;
+  value: string | number;
+  icon: typeof ShieldAlert;
+  accent: string;
+  hint: string;
+}) {
+  return (
+    <Card data-testid={testId} className="metric-card">
+      <CardContent className="flex items-center justify-between gap-3 p-4">
+        <div>
+          <p className="metric-label" data-testid={`${testId}-label`}>{label}</p>
+          <p className={`metric-value ${accent}`} data-testid={`${testId}-value`}>{value}</p>
+          <p className="metric-hint" data-testid={`${testId}-hint`}>{hint}</p>
+        </div>
+        <div className={`metric-icon ${accent}`} aria-hidden="true"><Icon size={18} strokeWidth={1.8} /></div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function StatusBadge({ status, testId }: { status: AlertStatus; testId: string }) {
+  return <span className={`status-badge ${statusStyles[status]}`} data-testid={testId}><span className="status-dot" />{status}</span>;
+}
+
+export default function Home() {
+  const [alerts, setAlerts] = useState<AlertRecord[]>(INITIAL_ALERTS);
+  const [selectedId, setSelectedId] = useState(INITIAL_ALERTS[0].id);
+  const [severityFilter, setSeverityFilter] = useState<Severity | "All">("All");
+  const [statusFilter, setStatusFilter] = useState<AlertStatus | "All">("All");
+  const [search, setSearch] = useState("");
+  const [executions, setExecutions] = useState<Record<string, ExecutionState>>({});
+  const [playbooksExecuted, setPlaybooksExecuted] = useState(0);
+  const [containDurations, setContainDurations] = useState<number[]>([]);
+  const [verdicts, setVerdicts] = useState<Record<string, Verdict>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [utcTime, setUtcTime] = useState(() => new Date().toISOString().slice(11, 19));
+
+  useEffect(() => {
+    const clock = window.setInterval(() => setUtcTime(new Date().toISOString().slice(11, 19)), 1000);
+    return () => window.clearInterval(clock);
+  }, []);
+
+  const selectedAlert = alerts.find((alert) => alert.id === selectedId) ?? alerts[0];
+  const selectedExecution = selectedAlert ? executions[selectedAlert.id] : undefined;
+  const isRunning = selectedExecution?.stepStatuses.includes("running") ?? false;
+
+  const filteredAlerts = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return alerts.filter((alert) => {
+      const matchesSeverity = severityFilter === "All" || alert.severity === severityFilter;
+      const matchesStatus = statusFilter === "All" || alert.status === statusFilter;
+      const matchesSearch = !needle || [alert.title, alert.entity, alert.technique, alert.user, alert.ip, alert.id].some((value) => value.toLowerCase().includes(needle));
+      return matchesSeverity && matchesStatus && matchesSearch;
+    });
+  }, [alerts, search, severityFilter, statusFilter]);
+
+  const openAlerts = alerts.filter((alert) => alert.status === "New" || alert.status === "Investigating").length;
+  const containedAlerts = alerts.filter((alert) => alert.status === "Contained").length;
+  const averageContainment = containDurations.length ? Math.round(containDurations.reduce((sum, value) => sum + value, 0) / containDurations.length / 1000) : 0;
+
+  const setAlertStatus = (status: AlertStatus) => {
+    if (!selectedAlert) return;
+    setAlerts((current) => current.map((alert) => alert.id === selectedAlert.id ? { ...alert, status } : alert));
+    if (status === "Investigating") toast.info(`${selectedAlert.id} moved to active investigation`);
+    if (status === "Contained") toast.success(`${selectedAlert.id} marked contained`);
+  };
+
+  const resetSimulation = () => {
+    setAlerts(INITIAL_ALERTS);
+    setSelectedId(INITIAL_ALERTS[0].id);
+    setSeverityFilter("All");
+    setStatusFilter("All");
+    setSearch("");
+    setExecutions({});
+    setPlaybooksExecuted(0);
+    setContainDurations([]);
+    setVerdicts({});
+    setNotes({});
+    toast.success("Simulation reset · five fresh alerts loaded");
+  };
+
+  const runPlaybook = async () => {
+    if (!selectedAlert || isRunning || selectedAlert.status === "Contained") return;
+    const startedAt = Date.now();
+    const baseLog = `[${nowStamp()}] RUN  ${selectedAlert.playbookName} · ${selectedAlert.id}`;
+    setAlerts((current) => current.map((alert) => alert.id === selectedAlert.id ? { ...alert, status: "Investigating" } : alert));
+    setExecutions((current) => ({
+      ...current,
+      [selectedAlert.id]: { stepStatuses: ["pending", "pending", "pending", "pending"], logs: [baseLog], startedAt },
+    }));
+
+    for (let index = 0; index < selectedAlert.playbookSteps.length; index += 1) {
+      setExecutions((current) => {
+        const active = current[selectedAlert.id];
+        if (!active) return current;
+        const stepStatuses = [...active.stepStatuses] as StepStatus[];
+        stepStatuses[index] = "running";
+        return { ...current, [selectedAlert.id]: { ...active, stepStatuses, logs: [...active.logs, `[${nowStamp()}] EXEC step ${index + 1}/4 · ${selectedAlert.playbookSteps[index].name}`] } };
+      });
+      await new Promise((resolve) => window.setTimeout(resolve, 620));
+      setExecutions((current) => {
+        const active = current[selectedAlert.id];
+        if (!active) return current;
+        const stepStatuses = [...active.stepStatuses] as StepStatus[];
+        stepStatuses[index] = "completed";
+        return { ...current, [selectedAlert.id]: { ...active, stepStatuses, logs: [...active.logs, `[${nowStamp()}] OK   ${selectedAlert.playbookSteps[index].action}`] } };
+      });
+    }
+
+    const elapsed = Date.now() - startedAt;
+    setAlerts((current) => current.map((alert) => alert.id === selectedAlert.id ? { ...alert, status: "Contained" } : alert));
+    setContainDurations((current) => [...current, elapsed]);
+    setPlaybooksExecuted((current) => current + 1);
+    setExecutions((current) => {
+      const active = current[selectedAlert.id];
+      if (!active) return current;
+      return { ...current, [selectedAlert.id]: { ...active, logs: [...active.logs, `[${nowStamp()}] DONE Playbook complete · endpoint safe`, `[${nowStamp()}] INFO Containment verification hash: ${selectedAlert.id.replace("ALT-", "CVH-")}`] } };
+    });
+    toast.success("Playbook executed successfully", { description: "Containment rules active · incident log updated" });
+  };
+
+  const buildIncidentReport = () => {
+    if (!selectedAlert) return "";
+    const executionLog = selectedExecution?.logs.map((log) => `- ${log}`).join("\n") || "- No automated playbook run yet";
+    const verdictLabel = verdicts[selectedAlert.id] === "false_positive" ? "False Positive" : verdicts[selectedAlert.id] === "benign_positive" ? "Benign Positive" : "True Positive";
+    return `# TriageOps Incident Report\n\n## Alert Summary\n- **Alert ID:** ${selectedAlert.id}\n- **Title:** ${selectedAlert.title}\n- **Severity:** ${selectedAlert.severity}\n- **Risk Score:** ${selectedAlert.risk}/100\n- **MITRE ATT&CK:** ${selectedAlert.technique} · ${selectedAlert.techniqueName}\n- **Tactic:** ${selectedAlert.tactic}\n\n## Simulated Lab Telemetry\n- **Host:** ${selectedAlert.host}\n- **User:** ${selectedAlert.user}\n- **IP:** ${selectedAlert.ip}\n- **Hash:** ${selectedAlert.hash}\n- **Process:** ${selectedAlert.process}\n\n## SOAR Execution Log\n${executionLog}\n\n## Analyst Assessment\n- **Verdict:** ${verdictLabel}\n- **Notes:** ${notes[selectedAlert.id] || "No analyst notes recorded."}\n- **Containment Status:** ${selectedAlert.status}\n\n_Verification hash: ${selectedAlert.id.replace("ALT-", "CVH-")}_`;
+  };
+
+  const copyIncidentReport = async () => {
+    const report = buildIncidentReport();
+    try {
+      await navigator.clipboard.writeText(report);
+    } catch {
+      const helper = document.createElement("textarea");
+      helper.value = report;
+      document.body.appendChild(helper);
+      helper.select();
+      document.execCommand("copy");
+      helper.remove();
+    }
+    toast.success("Incident report copied", { description: "Clean Markdown report is ready to paste" });
+  };
+
+  if (!selectedAlert) return null;
+
+  return (
+    <main className="triage-app" data-testid="triageops-app">
+      <header className="app-header" data-testid="app-header">
+        <div className="brand-lockup" data-testid="brand-lockup">
+          <div className="brand-mark"><Crosshair size={19} strokeWidth={1.8} /></div>
+          <div>
+            <p className="brand-name" data-testid="app-name">TriageOps</p>
+            <p className="brand-subtitle" data-testid="app-subtitle">SOC / Alert Triage Console</p>
+          </div>
+          <span className="framework-pill" data-testid="mitre-sync-pill"><Zap size={11} /> MITRE ATT&CK SYNCED</span>
+        </div>
+        <div className="header-ops" data-testid="header-operations">
+          <span className="health-indicator" data-testid="system-health-indicator"><span className="pulse-dot" /> ALL SYSTEMS NOMINAL</span>
+          <span className="utc-clock" data-testid="utc-clock"><Clock3 size={13} /> {utcTime} UTC</span>
+          <span className="shift-label" data-testid="shift-label">SIMULATED SOC SHIFT // 07</span>
+          <Button variant="outline" size="sm" className="reset-button" onClick={resetSimulation} data-testid="reset-simulation-button"><RefreshCw size={14} /> Reset Simulation</Button>
+        </div>
+      </header>
+
+      <section className="metrics-bar" aria-label="SOC metrics" data-testid="top-metrics-bar">
+        <MetricCard testId="metric-open-alerts" label="Open Alerts" value={openAlerts} icon={ShieldAlert} accent="accent-rose" hint="Awaiting triage or containment" />
+        <MetricCard testId="metric-contained-alerts" label="Contained Alerts" value={containedAlerts} icon={ShieldCheck} accent="accent-emerald" hint="Threats neutralized this shift" />
+        <MetricCard testId="metric-playbooks-executed" label="Playbooks Executed" value={playbooksExecuted} icon={Workflow} accent="accent-cyan" hint="Automated runs this session" />
+        <MetricCard testId="metric-mttc" label="Mean Time to Contain" value={containDurations.length ? formatDuration(averageContainment) : "—"} icon={Timer} accent="accent-amber" hint="Simulated containment velocity" />
+      </section>
+
+      <div className="workbench-grid">
+        <aside className="queue-panel" data-testid="alert-queue-panel">
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow" data-testid="queue-eyebrow"><span className="eyebrow-line" /> INBOX // LIVE FEED</p>
+              <h1 data-testid="alert-queue-title">Alert Queue <span>{filteredAlerts.length.toString().padStart(2, "0")}</span></h1>
+            </div>
+            <span className="queue-status" data-testid="queue-status"><Activity size={13} /> streaming</span>
+          </div>
+
+          <div className="queue-controls" data-testid="queue-controls">
+            <div className="search-wrap">
+              <Search size={15} />
+              <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search host, user, technique..." aria-label="Search alerts" data-testid="search-alerts-input" />
+              {search && <button className="clear-search" onClick={() => setSearch("")} aria-label="Clear alert search" data-testid="clear-search-button"><X size={13} /></button>}
+            </div>
+            <div className="filter-group" data-testid="severity-filter-group">
+              <span className="filter-label"><Filter size={12} /> SEVERITY</span>
+              <div className="filter-row">
+                {SEVERITIES.map((severity) => <button key={severity} className={`filter-chip ${severityFilter === severity ? "active" : ""} ${severity !== "All" ? `chip-${severity.toLowerCase()}` : ""}`} onClick={() => setSeverityFilter(severity)} data-testid={`filter-severity-${severity.toLowerCase()}`}>{severity}</button>)}
+              </div>
+            </div>
+            <div className="filter-group" data-testid="status-filter-group">
+              <span className="filter-label"><CircleDot size={12} /> STATUS</span>
+              <div className="filter-row">
+                {STATUSES.map((status) => <button key={status} className={`filter-chip ${statusFilter === status ? "active" : ""}`} onClick={() => setStatusFilter(status)} data-testid={`filter-status-${status.toLowerCase()}`}>{status}</button>)}
+              </div>
+            </div>
+          </div>
+
+          <div className="alert-list" data-testid="alert-queue-container">
+            {filteredAlerts.length ? filteredAlerts.map((alert) => {
+              const isSelected = alert.id === selectedId;
+              const execution = executions[alert.id];
+              return (
+                <button key={alert.id} className={`alert-card ${isSelected ? "selected" : ""}`} onClick={() => setSelectedId(alert.id)} data-testid={`alert-card-${alert.id}`}>
+                  <span className={`alert-severity-rail ${severityStyles[alert.severity]}`} />
+                  <div className="alert-card-top">
+                    <span className={`severity-label ${severityStyles[alert.severity]}`} data-testid={`alert-${alert.id}-severity`}>{alert.severity}</span>
+                    <span className="alert-time" data-testid={`alert-${alert.id}-time`}>{alert.time}</span>
+                  </div>
+                  <div className="alert-card-title-row">
+                    <h2 data-testid={`alert-${alert.id}-title`}>{alert.title}</h2>
+                    {isSelected && <ChevronRight size={15} className="selected-chevron" />}
+                  </div>
+                  <div className="alert-card-meta"><span className="mitre-code" data-testid={`alert-${alert.id}-technique`}>{alert.technique}</span><span className="entity-label" data-testid={`alert-${alert.id}-entity`}>{alert.entity}</span></div>
+                  <div className="alert-card-bottom"><span className={`mini-status ${statusStyles[alert.status]}`} data-testid={`alert-${alert.id}-status`}><span className="status-dot" />{alert.status}</span><span className="risk-score" data-testid={`alert-${alert.id}-risk`}>RISK <strong>{alert.risk}</strong></span>{execution?.stepStatuses.every((step) => step === "completed") && <span className="contained-check"><Check size={12} /> automated</span>}</div>
+                </button>
+              );
+            }) : (
+              <div className="empty-queue" data-testid="empty-alert-queue"><AlertCircle size={22} /><p>No alerts match this view</p><button onClick={() => { setSearch(""); setSeverityFilter("All"); setStatusFilter("All"); }} data-testid="clear-alert-filters-button">Clear filters</button></div>
+            )}
+          </div>
+          <div className="queue-footer" data-testid="queue-footer"><span><Database size={12} /> SIMULATED DATASET</span><span>LAST INGEST 00:04 AGO</span></div>
+        </aside>
+
+        <section className="console-panel" data-testid="investigation-console">
+          <div className="console-scroll">
+            <div className="console-titlebar" data-testid="selected-alert-header">
+              <div className="console-title-content">
+                <div className="title-context"><span className="live-dot" /><span>ACTIVE INVESTIGATION</span><span className="separator">/</span><span data-testid="selected-alert-id">{selectedAlert.id}</span></div>
+                <div className="console-title-row"><span className={`severity-square ${severityStyles[selectedAlert.severity]}`}><AlertTriangle size={15} /></span><h2 data-testid="selected-alert-title">{selectedAlert.title}</h2></div>
+                <p className="console-description" data-testid="selected-alert-description">{selectedAlert.description}</p>
+              </div>
+              <div className="title-actions">
+                <span className={`mitre-badge`} data-testid="selected-alert-mitre-badge"><Crosshair size={12} /> {selectedAlert.technique}</span>
+                <span className={`severity-badge ${severityStyles[selectedAlert.severity]}`} data-testid="selected-alert-severity-badge">{selectedAlert.severity} PRIORITY</span>
+                <select value={selectedAlert.status} onChange={(event) => setAlertStatus(event.target.value as AlertStatus)} className={`status-select ${statusStyles[selectedAlert.status]}`} aria-label="Alert status" data-testid="selected-alert-status-control">
+                  {STATUSES.slice(1).map((status) => <option key={status} value={status}>{status}</option>)}
+                </select>
+                <StatusBadge status={selectedAlert.status} testId="selected-alert-status-badge" />
+              </div>
+            </div>
+
+            <section className="console-section telemetry-section" data-testid="simulated-telemetry-panel">
+              <div className="section-heading"><div><p className="eyebrow"><span className="eyebrow-line" /> OBSERVABILITY LAYER</p><h3 data-testid="telemetry-heading">Simulated Lab Telemetry</h3></div><span className="telemetry-scope"><Network size={12} /> READ-ONLY SNAPSHOT</span></div>
+              <div className="telemetry-grid">
+                {selectedAlert.telemetry.map((item) => { const Icon = getTelemetryIcon(item.icon); return <div className="telemetry-cell" key={item.label} data-testid={`telemetry-${item.label.toLowerCase().replace(" ", "-")}`}><div className="telemetry-cell-top"><Icon size={13} /><span>{item.label}</span></div><p title={item.value}>{item.value}</p></div>; })}
+              </div>
+            </section>
+
+            <section className="console-section playbook-section" data-testid="soar-playbook-panel">
+              <div className="section-heading playbook-heading"><div><p className="eyebrow"><span className="eyebrow-line cyan" /> RESPONSE AUTOMATION</p><h3 data-testid="playbook-heading">SOAR Playbook <span className="playbook-name">// {selectedAlert.playbookName}</span></h3></div><Button onClick={runPlaybook} disabled={isRunning || selectedAlert.status === "Contained"} className="run-playbook-button" data-testid="run-soar-playbook-button">{isRunning ? <><LoaderCircle size={15} className="spin" /> Running...</> : selectedAlert.status === "Contained" ? <><CheckCircle2 size={15} /> Contained</> : <><Play size={15} fill="currentColor" /> Run Automated Playbook</>}</Button></div>
+              <div className="playbook-progress" data-testid="playbook-progress"><span style={{ width: `${((selectedExecution?.stepStatuses.filter((step) => step === "completed").length ?? 0) / 4) * 100}%` }} /></div>
+              <div className="soar-steps">
+                {selectedAlert.playbookSteps.map((step, index) => { const stepStatus = selectedExecution?.stepStatuses[index] ?? (selectedAlert.status === "Contained" ? "completed" : "pending"); return <div className={`soar-step ${stepStatus}`} key={step.id} data-testid={`soar-step-${step.id}`}><div className="step-index">{stepStatus === "completed" ? <Check size={14} /> : stepStatus === "running" ? <LoaderCircle size={14} className="spin" /> : <span>{pad(step.id)}</span>}</div><div className="step-copy"><div className="step-title-row"><strong>{step.name}</strong><span>{stepStatus === "completed" ? "COMPLETED" : stepStatus === "running" ? "EXECUTING" : "QUEUED"}</span></div><p>{step.action}</p></div><div className="step-connector" /></div>; })}
+              </div>
+              <div className="terminal-window" data-testid="soar-execution-terminal"><div className="terminal-header"><span><Terminal size={13} /> EXECUTION LOG</span><span className="terminal-live"><span className="terminal-dot" /> {isRunning ? "STREAMING" : "READY"}</span></div><div className="terminal-body">{selectedExecution?.logs.length ? selectedExecution.logs.map((log, index) => <p key={`${log}-${index}`} className={log.includes("DONE") ? "log-success" : log.includes("EXEC") ? "log-active" : ""}><span className="log-caret">›</span>{log}</p>) : <p className="terminal-placeholder"><span className="log-caret">›</span>Awaiting analyst command. Playbook actions are simulated and reversible.</p>}</div></div>
+            </section>
+
+            <section className="console-section analyst-section" data-testid="analyst-workbench">
+              <div className="section-heading"><div><p className="eyebrow"><span className="eyebrow-line amber" /> ANALYST WORKBENCH</p><h3 data-testid="analyst-workbench-heading">Decision & Documentation</h3></div><span className="local-save"><ClipboardCheck size={12} /> LOCAL SESSION SAVED</span></div>
+              <div className="analyst-grid">
+                <div className="verdict-block"><label htmlFor="analyst-verdict" className="field-label">ANALYST VERDICT</label><div className="select-shell"><select id="analyst-verdict" value={verdicts[selectedAlert.id] ?? "true_positive"} onChange={(event) => setVerdicts((current) => ({ ...current, [selectedAlert.id]: event.target.value as Verdict }))} data-testid="analyst-verdict-select"><option value="true_positive">True Positive (Malicious Activity)</option><option value="false_positive">False Positive (Legitimate Admin / Tool)</option><option value="benign_positive">Benign Positive (Authorized Test)</option></select></div><p className="field-helper">Classify this alert for the incident record.</p></div>
+                <div className="notes-block"><div className="notes-label-row"><label htmlFor="analyst-notes" className="field-label">FORENSIC NOTES</label><span><Check size={11} /> Autosaved</span></div><Textarea id="analyst-notes" value={notes[selectedAlert.id] ?? ""} onChange={(event) => setNotes((current) => ({ ...current, [selectedAlert.id]: event.target.value }))} placeholder="Enter forensic findings, remediation steps, or attribution notes..." data-testid="analyst-notes-textarea" /><p className="field-helper">Notes stay in this browser session only.</p></div>
+              </div>
+              <div className="report-actions"><div className="report-preview"><FileText size={15} /><span>REPORT READY</span><small>Markdown · {selectedAlert.id}</small></div><Button variant="outline" onClick={copyIncidentReport} className="copy-report-button" data-testid="copy-incident-report-button"><Copy size={15} /> Copy Incident Report</Button></div>
+            </section>
+            <footer className="console-footer" data-testid="console-footer"><span><LockKeyhole size={12} /> ALL ACTIONS SIMULATED · NO PRODUCTION SYSTEMS CONNECTED</span><span>TRIAGEOPS BUILD 0.9.4</span></footer>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
